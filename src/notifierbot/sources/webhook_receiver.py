@@ -134,6 +134,8 @@ class WebhookServer:
         owner = self
 
         class _WebhookHandler(BaseHTTPRequestHandler):
+            timeout = 10.0
+
             def _send_json(self, status: int, body: dict[str, Any]) -> None:
                 raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
                 self.send_response(status)
@@ -193,7 +195,13 @@ class WebhookServer:
                     self._send_json(413, {"error": "Payload too large"})
                     return
 
-                raw_body = self.rfile.read(content_length)
+                try:
+                    raw_body = self.rfile.read(content_length)
+                except TimeoutError:
+                    self._send_json(408, {"error": "Request body read timed out"})
+                    return
+                except OSError:
+                    return
                 try:
                     payload = json.loads(raw_body.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -208,9 +216,9 @@ class WebhookServer:
 
                 try:
                     summary = owner._on_events(source, events)
-                except Exception as exc:  # pragma: no cover - defensive 24/7 guard
+                except Exception:  # pragma: no cover - defensive 24/7 guard
                     LOGGER.exception("Unhandled error processing webhook for source=%s", source_id)
-                    self._send_json(500, {"error": f"Internal dispatch error: {exc}"})
+                    self._send_json(500, {"error": "Internal dispatch error"})
                     return
 
                 status_code = 200 if summary.failed == 0 else 502
@@ -219,7 +227,7 @@ class WebhookServer:
                     {
                         "status": "ok" if summary.failed == 0 else "partial_or_failed",
                         "source_id": source_id,
-                        "received": summary.received,
+                        "received": summary.received + skipped_stale,
                         "delivered": summary.delivered,
                         "failed": summary.failed,
                         "skipped_duplicate": summary.skipped_duplicate,

@@ -2,18 +2,18 @@
 
 A **100% domain-agnostic**, modular, zero-dependency **Python 3.11+** engine for ingesting events from external sources (REST JSON APIs, inbound HTTP webhooks, or offline synthetic generators), filtering and routing them declaratively, formatting structured payloads, and delivering notifications (Discord Webhooks, console, and an extensible plugin registry for future channels).
 
-## Features (`v1.0.0`)
+## Features (`v1.0.1`)
 
 - **Zero External Dependencies (Python 3.11+ Standard Library Only):** Zero `pip install`; designed to run 24/7 on a headless Debian Linux server over SSH / Cockpit.
 - **Strictly Domain-Agnostic Core:** `src/notifierbot/` contains zero domain-specific logic or terminology. Connecting any external API, backup job, cron script, or companion alerting service (such as `TradingBot v1.0.0`) is done 100% via JSON files in gitignored `/configs/`.
 - **Clean Core / Config Separation & Auto-Bootstrap:**
-  - `.gitignore` ignores `/configs/`, `data/`, `logs/`, and `.env` while keeping `templates/configs/` versioned in Git.
+  - `.gitignore` ignores `/configs/`, `/data/`, `/logs/`, and `.env` while keeping `templates/configs/` versioned in Git.
   - Running `./scripts/run.sh` on a clean clone auto-bootstraps a valid empty `configs/notifier.json` (`sources: []`, `channels: []`, `routes: []`) and starts cleanly without crashing.
   - `./scripts/init_config.sh --with-demo` registers an offline synthetic demo safely and idempotently (never overwriting existing settings without `--force`).
 - **Declarative 3-Layer Pipeline:**
-  - **Sources (`SOURCE_REGISTRY`):** `http_json_poller` (incremental `cursor_param`, dot-path extraction including embedded JSON strings, `skip_existing_on_first_run`, `max_event_age_sec`, optional post-delivery HTTP `ack`), `http_webhook_receiver` (embedded `ThreadingHTTPServer` on `POST /hooks/{source_id}` + `GET /health` with constant-time secret header auth), and `synthetic` (offline demo).
+  - **Sources (`SOURCE_REGISTRY`):** `http_json_poller` (incremental `cursor_param`, `"order": "asc" | "desc"`, dot-path extraction including embedded JSON strings, `skip_existing_on_first_run`, `max_event_age_sec`, optional post-delivery HTTP `ack`), `http_webhook_receiver` (embedded `ThreadingHTTPServer` on `POST /hooks/{source_id}` + `GET /health` with constant-time secret header auth), and `synthetic` (offline demo).
   - **Core (`NormalizedEvent`, `Router`, `StateStore`, `NotifierRunner`):** glob matching on `group_keys` & `tags`, strict raw-payload filters (`==`, `!=`, `>`, `>=`, `<`, `<=`, `in`, `not_in`, `contains`), per-channel delivery deduplication, optional per-route mentions, prefix-safe cursors, atomic `data/state.json` persistence (`os.replace`), and clean `SIGINT`/`SIGTERM` shutdown.
-  - **Channels (`CHANNEL_REGISTRY`):** `discord_webhook` (structured Embeds with strict Discord API limit truncation `256/4096/1024/25/6000`, `200`/`204`, `429` `retry_after` handling, exponential backoff on `5xx`/network errors, and strict webhook URL/token masking) and `console`.
+  - **Channels (`CHANNEL_REGISTRY`):** `discord_webhook` (structured Embeds with strict Discord API limit truncation `256/4096/1024/25/6000`, `200`/`204`, `429` `retry_after` handling, bounded exponential backoff on `5xx`/network errors, and strict webhook URL/token masking) and `console`.
 - **Strict Configuration Validation (`ConfigError`):** Unknown JSON keys are rejected immediately; booleans are never coerced into numbers; URLs, hex colors, positive timeouts/intervals, secret invariants, unique IDs, and route cross-references are validated at load time.
 
 ## Quick Start
@@ -40,18 +40,26 @@ A **100% domain-agnostic**, modular, zero-dependency **Python 3.11+** engine for
 
 ### Connecting Discord Webhooks, `TradingBot`, or Custom Scripts
 ```bash
-# Copy reference templates (Discord, generic REST poller, webhook receiver, TradingBot alerts)
+# 1) Copy reference templates into local gitignored configs/ (not auto-registered)
 ./scripts/init_config.sh --copy-examples
 
-# Export webhook/auth secrets via environment variables (or a chmod 600 .env file)
-export NOTIFIER_DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."
+# 2) Customize your source/channel JSONs under configs/ and register them in configs/notifier.json
+#    (see docs/configuration-and-templates.md for complete ready-to-use recipes)
 
-# Verify Discord webhook connectivity before starting 24/7
+# 3) Export webhook/auth secrets into your shell environment
+#    (NotifierBot reads os.environ; if using a chmod 600 .env file, source it first)
+set -a && source .env && set +a
+
+# 4) Verify Discord webhook connectivity before starting 24/7
 ./scripts/run.sh --test-send
 
-# Start continuous 24/7 loop (defaults to configs/notifier.json)
+# 5) Start continuous 24/7 loop (defaults to configs/notifier.json)
 ./scripts/run.sh
 ```
+
+### CLI Reference
+- `./scripts/run.sh [config]` — optional flags: `--dry-run`, `--test-send`, `--once`, `--max-cycles <N>`, `--quiet`, `--log-level <DEBUG|INFO|WARNING|ERROR|CRITICAL>`, `--version`.
+- `./scripts/init_config.sh` — optional flags: `--config <path>`, `--with-demo`, `--copy-examples`, `--force`, `--quiet`.
 
 ## Documentation
 

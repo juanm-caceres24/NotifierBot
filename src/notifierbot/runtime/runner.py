@@ -73,7 +73,10 @@ class NotifierRunner:
         self._channels: dict[str, BaseChannel] = {}
         for ch_cfg in config.channels:
             if ch_cfg.enabled:
-                self._channels[ch_cfg.id] = create_channel(ch_cfg, **ch_kw.get(ch_cfg.id, {}))
+                kwargs = dict(ch_kw.get(ch_cfg.id, {}))
+                if ch_cfg.type == "discord_webhook" and "stop_event" not in kwargs:
+                    kwargs["stop_event"] = self._stop_event
+                self._channels[ch_cfg.id] = create_channel(ch_cfg, **kwargs)
 
         self._pull_sources: dict[str, BaseSource] = {}
         self._webhook_sources: dict[str, HttpWebhookReceiverSource] = {}
@@ -88,6 +91,7 @@ class NotifierRunner:
 
         self._next_poll_at: dict[str, float] = {src_id: 0.0 for src_id in self._pull_sources}
         self._partial_deliveries: dict[tuple[str, str], set[str]] = {}
+        self._in_flight: set[tuple[str, str]] = set()
         self._webhook_server: WebhookServer | None = None
         self._dry_run_mode = False
 
@@ -150,28 +154,28 @@ class NotifierRunner:
         key = (source_id, event_id)
         delivered = self._partial_deliveries.setdefault(key, set())
         delivered.add(channel_id)
-        # Bound in-memory retry cache to prevent unbounded growth during extended outages
-        if len(self._partial_deliveries) > 2000:
+        max_cached = self._config.runtime.max_sent_ids_per_source
+        if len(self._partial_deliveries) > max_cached:
             oldest_key = next(iter(self._partial_deliveries))
             if oldest_key != key:
                 self._partial_deliveries.pop(oldest_key, None)
 
-    def dispatch_event(
+    def _dispatch_event_internal(
         self,
         source: BaseSource,
         event: NormalizedEvent,
         *,
         dry_run: bool = False,
         advance_cursor_allowed: bool = True,
-    ) -> tuple[bool, int, int, bool, bool]:
-        """Route and deliver one event across all matching enabled channels.
+    ) -> tuple[bool, int, int, bool, bool, bool]:
+        """Route and deliver one event without holding self._lock during network I/O.
 
-        Returns (all_ok, ok_count, fail_count, ack_ok, unmatched).
-        A source ack is invoked strictly after 100% of matching enabled channels succeed.
+        Returns (all_ok, ok_count, fail_count, ack_ok, unmatched, was_duplicate).
         """
+        key = (source.source_id, event.event_id)
         with self._lock:
-            if self._state.has_sent(source.source_id, event.event_id):
-                return True, 0, 0, False, False
+            if self._state.has_sent(source.source_id, event.event_id) or key in self._in_flight:
+                return True, 0, 0, False, False, True
 
             plans = self._router.resolve(event)
             active_plans = [p for p in plans if p.channel_id in self._channels]
@@ -188,13 +192,18 @@ class NotifierRunner:
                     cursor_val = event.event_id if advance_cursor_allowed else ""
                     self._state.record_sent(source.source_id, event.event_id, cursor=cursor_val)
                     self._state.save()
-                return True, 0, 0, False, True
+                return True, 0, 0, False, True, False
 
-            key = (source.source_id, event.event_id)
-            already_ok_channels = self._partial_deliveries.get(key, set())
-            ok_count = 0
-            fail_count = 0
+            already_ok_channels = set(self._partial_deliveries.get(key, set()))
+            self._in_flight.add(key)
 
+        ok_count = 0
+        fail_count = 0
+        newly_ok_channels: list[str] = []
+        ack_ok = False
+        completed = False
+
+        try:
             for plan in active_plans:
                 if plan.channel_id in already_ok_channels:
                     continue
@@ -202,8 +211,7 @@ class NotifierRunner:
                 result = channel.send(event, mention=plan.mention, dry_run=dry_run)
                 if result.ok:
                     ok_count += 1
-                    if not dry_run:
-                        self._record_partial_success(source.source_id, event.event_id, plan.channel_id)
+                    newly_ok_channels.append(plan.channel_id)
                 else:
                     fail_count += 1
                     LOGGER.error(
@@ -215,26 +223,52 @@ class NotifierRunner:
                         result.error,
                     )
 
-            if fail_count > 0:
-                # Never ack and never mark event as sent until every target channel succeeds
-                return False, ok_count, fail_count, False, False
+            if fail_count == 0 and not dry_run and source.should_ack():
+                ack_ok = source.acknowledge(event)
+                if not ack_ok:
+                    LOGGER.warning(
+                        "Post-delivery ack failed for source=%s event=%s (delivery already succeeded)",
+                        source.source_id,
+                        event.event_id,
+                    )
+            completed = True
+        finally:
+            with self._lock:
+                self._in_flight.discard(key)
+                if not dry_run:
+                    if completed and fail_count == 0:
+                        self._partial_deliveries.pop(key, None)
+                        cursor_val = event.event_id if advance_cursor_allowed else ""
+                        self._state.record_sent(source.source_id, event.event_id, cursor=cursor_val)
+                        self._state.save()
+                    else:
+                        for ch_id in newly_ok_channels:
+                            self._record_partial_success(source.source_id, event.event_id, ch_id)
 
-            self._partial_deliveries.pop(key, None)
-            ack_ok = False
-            if not dry_run:
-                if source.should_ack():
-                    ack_ok = source.acknowledge(event)
-                    if not ack_ok:
-                        LOGGER.warning(
-                            "Post-delivery ack failed for source=%s event=%s (delivery already succeeded)",
-                            source.source_id,
-                            event.event_id,
-                        )
-                cursor_val = event.event_id if advance_cursor_allowed else ""
-                self._state.record_sent(source.source_id, event.event_id, cursor=cursor_val)
-                self._state.save()
+        if fail_count > 0:
+            return False, ok_count, fail_count, False, False, False
+        return True, ok_count, 0, ack_ok, False, False
 
-            return True, ok_count, 0, ack_ok, False
+    def dispatch_event(
+        self,
+        source: BaseSource,
+        event: NormalizedEvent,
+        *,
+        dry_run: bool = False,
+        advance_cursor_allowed: bool = True,
+    ) -> tuple[bool, int, int, bool, bool]:
+        """Route and deliver one event across all matching enabled channels.
+
+        Returns (all_ok, ok_count, fail_count, ack_ok, unmatched).
+        A source ack is invoked strictly after 100% of matching enabled channels succeed.
+        """
+        all_ok, ok_cnt, fail_cnt, ack_ok, unmatched, _ = self._dispatch_event_internal(
+            source,
+            event,
+            dry_run=dry_run,
+            advance_cursor_allowed=advance_cursor_allowed,
+        )
+        return all_ok, ok_cnt, fail_cnt, ack_ok, unmatched
 
     def _handle_webhook_events(
         self,
@@ -246,16 +280,15 @@ class NotifierRunner:
         skipped_dup = 0
 
         for ev in events:
-            with self._lock:
-                if self._state.has_sent(source.source_id, ev.event_id):
-                    skipped_dup += 1
-                    continue
-            all_ok, ok_cnt, fail_cnt, _, _ = self.dispatch_event(
+            all_ok, ok_cnt, fail_cnt, _, _, was_dup = self._dispatch_event_internal(
                 source,
                 ev,
                 dry_run=self._dry_run_mode,
                 advance_cursor_allowed=False,
             )
+            if was_dup:
+                skipped_dup += 1
+                continue
             delivered += ok_cnt
             failed += fail_cnt if not all_ok else 0
 
@@ -434,7 +467,6 @@ class NotifierRunner:
 
         has_sources = bool(self._pull_sources or self._webhook_sources)
         has_channels = bool(self._channels)
-        has_active_work = bool(self._pull_sources or (self._config.server.enabled and self._webhook_sources))
 
         if not has_sources or not has_channels:
             LOGGER.info(
@@ -446,20 +478,28 @@ class NotifierRunner:
                 len(self._config.routes),
             )
 
-        try:
-            if self._config.server.enabled:
-                self.start_webhook_server(dry_run=dry_run)
+        if self._webhook_sources and not self._config.server.enabled:
+            LOGGER.warning(
+                "%d http_webhook_receiver source(s) enabled (%s), but server.enabled is false; "
+                "inbound webhooks will not be accepted until server.enabled is set to true.",
+                len(self._webhook_sources),
+                ", ".join(sorted(self._webhook_sources.keys())),
+            )
 
+        try:
             if once:
                 self.poll_once(dry_run=dry_run, force_all=True)
                 return 0
+
+            if self._config.server.enabled:
+                self.start_webhook_server(dry_run=dry_run)
 
             cycles = 0
             while not self._stop_event.is_set():
                 if self._pull_sources:
                     force = cycles == 0
                     stats = self.poll_once(dry_run=dry_run, force_all=force)
-                    if stats.polled_sources > 0 or not has_active_work:
+                    if stats.polled_sources > 0:
                         cycles += 1
                 else:
                     cycles += 1
