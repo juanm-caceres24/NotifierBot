@@ -1,0 +1,61 @@
+{
+  "id": "tradingbot_alerts",
+  "type": "http_json_poller",
+  "enabled": true,
+  "url": "http://127.0.0.1:8000/api/alerts",
+  "method": "GET",
+  "query_params": {
+    "unacknowledged": "true",
+    "limit": 100
+  },
+  "headers": {},
+  "auth_token_env": "",
+  "auth_header": "",
+  "auth_scheme": "Bearer",
+  "poll_interval_sec": 5.0,
+  "timeout_sec": 10.0,
+  "cursor_param": "since_id",
+  "cursor_initial": "",
+  "skip_existing_on_first_run": true,
+  "max_event_age_sec": 3600,
+  "event_mapping": {
+    "items_path": "alerts",
+    "id_path": "id",
+    "group_path": "asset_id",
+    "default_group": "unknown",
+    "tag_path": "action",
+    "default_tag": "HOLD",
+    "timestamp_path": "created_at_ms",
+    "timestamp_unit": "ms",
+    "title_template": "{symbol} ({timeframe}) — {action}",
+    "summary_template": "{payload.reason}",
+    "link_url_template": "",
+    "color_map": {
+      "LONG": "#22C55E",
+      "SHORT": "#EF4444",
+      "HOLD": "#94A3B8"
+    },
+    "default_color": "#3B82F6",
+    "fields": [
+      { "name": "Confidence", "path": "confidence", "format": "percent", "inline": true },
+      { "name": "Expected Move", "path": "payload.expected_move_pct", "format": "signed_percent", "inline": true },
+      { "name": "Risk / Reward", "path": "payload.risk_reward", "format": "float2", "inline": true },
+      { "name": "Estimated TP", "path": "payload.estimated_tp", "format": "float2", "inline": true },
+      { "name": "Estimated SL", "path": "payload.estimated_sl", "format": "float2", "inline": true },
+      { "name": "Consecutive Hits", "path": "consecutive_hits", "format": "int", "inline": true },
+      { "name": "P(LONG)", "path": "payload.signal.long", "format": "percent", "inline": true },
+      { "name": "P(HOLD)", "path": "payload.signal.hold", "format": "percent", "inline": true },
+      { "name": "P(SHORT)", "path": "payload.signal.short", "format": "percent", "inline": true }
+    ]
+  },
+  "ack": {
+    "enabled": false,
+    "method": "POST",
+    "url_template": "http://127.0.0.1:8000/api/alerts/{id}/ack",
+    "headers": {},
+    "auth_token_env": "",
+    "auth_header": "",
+    "auth_scheme": "Bearer",
+    "timeout_sec": 5.0
+  }
+}

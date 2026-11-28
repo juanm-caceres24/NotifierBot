@@ -1,0 +1,17 @@
+{
+  "runtime": {
+    "state_path": "data/state.json",
+    "max_sent_ids_per_source": 2000,
+    "log_level": "INFO",
+    "error_backoff_sec": 5.0
+  },
+  "server": {
+    "enabled": false,
+    "host": "127.0.0.1",
+    "port": 8090,
+    "max_body_bytes": 1048576
+  },
+  "sources": [],
+  "channels": [],
+  "routes": []
+}
