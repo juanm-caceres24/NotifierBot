@@ -30,7 +30,13 @@ class SyntheticSource(BaseSource):
         self._local_seq += 1
         return self._local_seq
 
-    def poll(self, state: StateStore, *, now_ms: int | None = None) -> PollBatch:
+    def poll(
+        self,
+        state: StateStore,
+        *,
+        now_ms: int | None = None,
+        dry_run: bool = False,
+    ) -> PollBatch:
         events: list[NormalizedEvent] = []
         base_ms, _ = utc_now_ms_and_iso(now_ms)
 

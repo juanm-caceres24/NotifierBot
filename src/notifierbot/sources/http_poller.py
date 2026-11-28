@@ -113,7 +113,13 @@ class HttpJsonPollerSource(BaseSource):
                 f"Invalid JSON response from source '{self.source_id}' ({masked}): {exc}"
             ) from exc
 
-    def poll(self, state: StateStore, *, now_ms: int | None = None) -> PollBatch:
+    def poll(
+        self,
+        state: StateStore,
+        *,
+        now_ms: int | None = None,
+        dry_run: bool = False,
+    ) -> PollBatch:
         effective_now_ms, _ = utc_now_ms_and_iso(now_ms)
         current_cursor = state.get_cursor(self.source_id) or self._poller_cfg.cursor_initial
         request_url = _build_request_url(
@@ -147,12 +153,13 @@ class HttpJsonPollerSource(BaseSource):
 
         # First-run backlog suppression to prevent startup notification floods
         if self._poller_cfg.skip_existing_on_first_run and not state.is_initialized(self.source_id):
-            if mapped:
-                for ev in mapped:
-                    state.record_sent(self.source_id, ev.event_id, cursor=ev.event_id)
-            else:
-                state.mark_initialized(self.source_id, last_cursor=current_cursor)
-            state.save()
+            if not dry_run:
+                if mapped:
+                    for ev in mapped:
+                        state.record_sent(self.source_id, ev.event_id, cursor=ev.event_id)
+                else:
+                    state.mark_initialized(self.source_id, last_cursor=current_cursor)
+                state.save()
             LOGGER.info(
                 "Source '%s' initialized on first run: skipped %d existing event(s)",
                 self.source_id,
@@ -160,7 +167,7 @@ class HttpJsonPollerSource(BaseSource):
             )
             return PollBatch(events=(), skipped_initial=len(mapped))
 
-        if not state.is_initialized(self.source_id):
+        if not dry_run and not state.is_initialized(self.source_id):
             state.mark_initialized(self.source_id, last_cursor=current_cursor)
             state.save()
 
@@ -168,32 +175,41 @@ class HttpJsonPollerSource(BaseSource):
         skipped_dup = 0
         skipped_stale = 0
         state_dirty = False
+        trailing_cursor = ""
         max_age_ms = self._poller_cfg.max_event_age_sec * 1000
 
         for ev in mapped:
             if state.has_sent(self.source_id, ev.event_id):
                 skipped_dup += 1
                 if not ready:
-                    state.record_cursor(self.source_id, ev.event_id)
-                    state_dirty = True
+                    if not dry_run:
+                        state.record_cursor(self.source_id, ev.event_id)
+                        state_dirty = True
+                else:
+                    trailing_cursor = ev.event_id
                 continue
 
             if max_age_ms > 0 and (effective_now_ms - ev.timestamp_epoch_ms) > max_age_ms:
                 skipped_stale += 1
-                cursor_for_stale = ev.event_id if not ready else ""
-                state.record_sent(self.source_id, ev.event_id, cursor=cursor_for_stale)
-                state_dirty = True
+                if not dry_run:
+                    cursor_for_stale = ev.event_id if not ready else ""
+                    state.record_sent(self.source_id, ev.event_id, cursor=cursor_for_stale)
+                    state_dirty = True
+                if ready:
+                    trailing_cursor = ev.event_id
                 continue
 
             ready.append(ev)
+            trailing_cursor = ""
 
-        if state_dirty:
+        if state_dirty and not dry_run:
             state.save()
 
         return PollBatch(
             events=tuple(ready),
             skipped_stale=skipped_stale,
             skipped_duplicate=skipped_dup,
+            trailing_cursor=trailing_cursor,
         )
 
     def acknowledge(self, event: NormalizedEvent) -> bool:
