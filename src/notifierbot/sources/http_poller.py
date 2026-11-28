@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import urllib.error
 import urllib.request
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from notifierbot import __version__
 from notifierbot.config import HttpJsonPollerSourceConfig
 from notifierbot.mapping import (
     MappingError,
@@ -24,10 +26,20 @@ from notifierbot.security import (
     sanitize_text,
 )
 from notifierbot.sources.base import BaseSource, PollBatch, SourceError
-from notifierbot.state import StateStore
+from notifierbot.state import StateStore, advance_cursor
 
 LOGGER = logging.getLogger("notifierbot.sources.http_poller")
-DEFAULT_USER_AGENT = "NotifierBot/1.0 (+https://github.com/)"
+DEFAULT_USER_AGENT = f"NotifierBot/{__version__} (+https://github.com/)"
+
+
+def _merge_headers_case_insensitive(
+    defaults: dict[str, str],
+    overrides: dict[str, str],
+) -> dict[str, str]:
+    override_keys_lower = {k.lower() for k in overrides}
+    merged = {k: v for k, v in defaults.items() if k.lower() not in override_keys_lower}
+    merged.update(overrides)
+    return merged
 
 
 def _build_request_url(
@@ -60,11 +72,13 @@ class HttpJsonPollerSource(BaseSource):
         return self._poller_cfg.ack.enabled
 
     def _fetch_json(self, url: str) -> object:
-        headers = {
-            "Accept": "application/json",
-            "User-Agent": DEFAULT_USER_AGENT,
-        }
-        headers.update(self._poller_cfg.headers)
+        headers = _merge_headers_case_insensitive(
+            {
+                "Accept": "application/json",
+                "User-Agent": DEFAULT_USER_AGENT,
+            },
+            self._poller_cfg.headers,
+        )
         secrets: list[str] = []
         try:
             auth = resolve_auth_header(
@@ -77,8 +91,11 @@ class HttpJsonPollerSource(BaseSource):
             raise SourceError(str(exc)) from exc
 
         if auth is not None:
-            headers[auth[0]] = auth[1]
+            headers = _merge_headers_case_insensitive(headers, {auth[0]: auth[1]})
             secrets.append(auth[1])
+            raw_token = os.environ.get(self._poller_cfg.auth_token_env, "").strip()
+            if raw_token and raw_token not in secrets:
+                secrets.append(raw_token)
 
         data = b"" if self._poller_cfg.method == "POST" else None
         req = urllib.request.Request(
@@ -151,6 +168,9 @@ class HttpJsonPollerSource(BaseSource):
             except MappingError as exc:
                 LOGGER.warning("Skipping malformed item in source=%s: %s", self.source_id, exc)
 
+        if self._poller_cfg.order == "desc":
+            mapped.reverse()
+
         # First-run backlog suppression to prevent startup notification floods
         if self._poller_cfg.skip_existing_on_first_run and not state.is_initialized(self.source_id):
             if not dry_run:
@@ -186,7 +206,7 @@ class HttpJsonPollerSource(BaseSource):
                         state.record_cursor(self.source_id, ev.event_id)
                         state_dirty = True
                 else:
-                    trailing_cursor = ev.event_id
+                    trailing_cursor = advance_cursor(trailing_cursor, ev.event_id)
                 continue
 
             if max_age_ms > 0 and (effective_now_ms - ev.timestamp_epoch_ms) > max_age_ms:
@@ -196,7 +216,7 @@ class HttpJsonPollerSource(BaseSource):
                     state.record_sent(self.source_id, ev.event_id, cursor=cursor_for_stale)
                     state_dirty = True
                 if ready:
-                    trailing_cursor = ev.event_id
+                    trailing_cursor = advance_cursor(trailing_cursor, ev.event_id)
                 continue
 
             ready.append(ev)
@@ -225,8 +245,11 @@ class HttpJsonPollerSource(BaseSource):
             "tag": event.tag,
         }
         url = render_template(ack_cfg.url_template, event.raw, builtins).strip()
-        parsed = urlsplit(url)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            parsed = None
+        if parsed is None or parsed.scheme not in ("http", "https") or not parsed.netloc:
             LOGGER.warning(
                 "Invalid rendered ack URL for source=%s event=%s",
                 self.source_id,
@@ -234,8 +257,10 @@ class HttpJsonPollerSource(BaseSource):
             )
             return False
 
-        headers = {"User-Agent": DEFAULT_USER_AGENT}
-        headers.update(ack_cfg.headers)
+        headers = _merge_headers_case_insensitive(
+            {"User-Agent": DEFAULT_USER_AGENT},
+            ack_cfg.headers,
+        )
         secrets: list[str] = []
         try:
             auth = resolve_auth_header(
@@ -249,8 +274,11 @@ class HttpJsonPollerSource(BaseSource):
             return False
 
         if auth is not None:
-            headers[auth[0]] = auth[1]
+            headers = _merge_headers_case_insensitive(headers, {auth[0]: auth[1]})
             secrets.append(auth[1])
+            raw_token = os.environ.get(ack_cfg.auth_token_env, "").strip()
+            if raw_token and raw_token not in secrets:
+                secrets.append(raw_token)
 
         data = b"" if ack_cfg.method in ("POST", "PUT", "PATCH") else None
         req = urllib.request.Request(

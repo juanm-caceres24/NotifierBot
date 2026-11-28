@@ -17,18 +17,21 @@ class SyntheticSource(BaseSource):
     def __init__(self, config: SyntheticSourceConfig) -> None:
         super().__init__(config)
         self._syn_cfg = config
-        self._local_seq = 0
+        self._dry_seq = 0
 
     @property
     def poll_interval_sec(self) -> float:
         return self._syn_cfg.poll_interval_sec
 
-    def _next_sequence(self, state: StateStore) -> int:
+    def _starting_sequence(self, state: StateStore, *, dry_run: bool) -> int:
         cursor = state.get_cursor(self.source_id)
-        if cursor.isdigit():
-            self._local_seq = max(self._local_seq, int(cursor))
-        self._local_seq += 1
-        return self._local_seq
+        persisted = int(cursor) if cursor.isdigit() else 0
+        if dry_run:
+            self._dry_seq = max(self._dry_seq, persisted)
+            start = self._dry_seq + 1
+            self._dry_seq += self._syn_cfg.events_per_poll
+            return start
+        return persisted + 1
 
     def poll(
         self,
@@ -39,9 +42,10 @@ class SyntheticSource(BaseSource):
     ) -> PollBatch:
         events: list[NormalizedEvent] = []
         base_ms, _ = utc_now_ms_and_iso(now_ms)
+        start_seq = self._starting_sequence(state, dry_run=dry_run)
 
         for offset in range(self._syn_cfg.events_per_poll):
-            seq = self._next_sequence(state)
+            seq = start_seq + offset
             rng = random.Random(self._syn_cfg.seed * 1000003 + seq)
             group = self._syn_cfg.groups[(seq - 1) % len(self._syn_cfg.groups)]
             tag = self._syn_cfg.tags[rng.randrange(len(self._syn_cfg.tags))]

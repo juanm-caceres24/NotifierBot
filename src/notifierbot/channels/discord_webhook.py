@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from typing import Any
 
+from notifierbot import __version__
 from notifierbot.channels.base import BaseChannel
 from notifierbot.config import DiscordWebhookChannelConfig
 from notifierbot.mapping import parse_hex_color, render_template
@@ -33,7 +35,7 @@ MAX_FIELD_VALUE_LEN = 1024
 MAX_FOOTER_LEN = 2048
 MAX_EMBED_TOTAL_CHARS = 6000
 
-DEFAULT_USER_AGENT = "NotifierBot/1.0 (+https://github.com/)"
+DEFAULT_USER_AGENT = f"NotifierBot/{__version__} (+https://github.com/)"
 
 
 def truncate_text(text: str, max_len: int) -> str:
@@ -190,11 +192,26 @@ class DiscordWebhookChannel(BaseChannel):
         self,
         config: DiscordWebhookChannelConfig,
         *,
-        sleep_fn: Callable[[float], None] = time.sleep,
+        sleep_fn: Callable[[float], None] | None = None,
+        stop_event: threading.Event | None = None,
     ) -> None:
         super().__init__(config)
         self._discord_cfg = config
-        self._sleep = sleep_fn
+        self._stop_event = stop_event
+        self._sleep_fn = sleep_fn
+
+    def _wait_retry(self, seconds: float) -> bool:
+        """Sleep for retry delay; return False if interrupted by stop_event."""
+        if seconds <= 0:
+            return not (self._stop_event is not None and self._stop_event.is_set())
+        if self._sleep_fn is not None:
+            self._sleep_fn(seconds)
+            return not (self._stop_event is not None and self._stop_event.is_set())
+        if self._stop_event is not None:
+            interrupted = self._stop_event.wait(seconds)
+            return not interrupted
+        time.sleep(seconds)
+        return True
 
     def _resolve_webhook_url(self) -> str:
         return resolve_secret_value(
@@ -248,7 +265,9 @@ class DiscordWebhookChannel(BaseChannel):
         last_status: int | None = None
         last_error = ""
 
+        attempts_made = 0
         for attempt in range(1, max_attempts + 1):
+            attempts_made = attempt
             req = urllib.request.Request(
                 webhook_url,
                 data=body,
@@ -304,13 +323,18 @@ class DiscordWebhookChannel(BaseChannel):
                             attempt,
                             max_attempts,
                         )
-                        self._sleep(clamped)
+                        if not self._wait_retry(clamped):
+                            last_error = "Delivery interrupted by shutdown during rate-limit wait"
+                            break
                         continue
                     break
 
                 if 500 <= status < 600:
                     if attempt < max_attempts:
-                        backoff = self._discord_cfg.retry_backoff_sec * (2 ** (attempt - 1))
+                        backoff = min(
+                            self._discord_cfg.retry_backoff_sec * (2 ** (attempt - 1)),
+                            self._discord_cfg.rate_limit_max_wait_sec,
+                        )
                         LOGGER.warning(
                             "Server error (%d) on channel=%s (%s); retrying in %.2fs (attempt %d/%d)",
                             status,
@@ -320,7 +344,9 @@ class DiscordWebhookChannel(BaseChannel):
                             attempt,
                             max_attempts,
                         )
-                        self._sleep(backoff)
+                        if not self._wait_retry(backoff):
+                            last_error = "Delivery interrupted by shutdown during retry backoff"
+                            break
                         continue
                     break
 
@@ -341,7 +367,10 @@ class DiscordWebhookChannel(BaseChannel):
                     secrets=[webhook_url],
                 )
                 if attempt < max_attempts:
-                    backoff = self._discord_cfg.retry_backoff_sec * (2 ** (attempt - 1))
+                    backoff = min(
+                        self._discord_cfg.retry_backoff_sec * (2 ** (attempt - 1)),
+                        self._discord_cfg.rate_limit_max_wait_sec,
+                    )
                     LOGGER.warning(
                         "Transient error on channel=%s (%s); retrying in %.2fs (attempt %d/%d)",
                         self.channel_id,
@@ -350,7 +379,9 @@ class DiscordWebhookChannel(BaseChannel):
                         attempt,
                         max_attempts,
                     )
-                    self._sleep(backoff)
+                    if not self._wait_retry(backoff):
+                        last_error = "Delivery interrupted by shutdown during retry backoff"
+                        break
                     continue
                 break
 
@@ -359,6 +390,6 @@ class DiscordWebhookChannel(BaseChannel):
             event_id=event.event_id,
             ok=False,
             status_code=last_status,
-            attempts=max_attempts,
+            attempts=attempts_made,
             error=sanitize_text(last_error, secrets=[webhook_url]),
         )

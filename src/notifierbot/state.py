@@ -113,11 +113,13 @@ class StateStore:
                             seen.add(item)
                 if len(clean_ids) > self._max_sent_ids:
                     clean_ids = clean_ids[-self._max_sent_ids :]
+                raw_cursor = src_obj.get("last_cursor")
+                raw_updated = src_obj.get("updated_at_utc")
                 loaded[str(src_id)] = SourceState(
                     initialized=bool(src_obj.get("initialized", False)),
-                    last_cursor=str(src_obj.get("last_cursor", "")),
+                    last_cursor="" if raw_cursor is None else str(raw_cursor),
                     sent_ids=clean_ids,
-                    updated_at_utc=str(src_obj.get("updated_at_utc", "")),
+                    updated_at_utc="" if raw_updated is None else str(raw_updated),
                 )
             self._sources = loaded
 

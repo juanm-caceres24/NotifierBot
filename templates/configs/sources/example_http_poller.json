@@ -18,6 +18,7 @@
   "cursor_initial": "",
   "skip_existing_on_first_run": true,
   "max_event_age_sec": 3600,
+  "order": "asc",
   "event_mapping": {
     "items_path": "events",
     "id_path": "id",
