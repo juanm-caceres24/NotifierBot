@@ -22,6 +22,7 @@ class PollBatch:
     skipped_initial: int = 0
     skipped_stale: int = 0
     skipped_duplicate: int = 0
+    trailing_cursor: str = ""
 
 
 class BaseSource(ABC):
@@ -46,7 +47,13 @@ class BaseSource(ABC):
     def poll_interval_sec(self) -> float | None:
         return None
 
-    def poll(self, state: StateStore, *, now_ms: int | None = None) -> PollBatch:
+    def poll(
+        self,
+        state: StateStore,
+        *,
+        now_ms: int | None = None,
+        dry_run: bool = False,
+    ) -> PollBatch:
         """Fetch new events from a pull-based source."""
         return PollBatch()
 
