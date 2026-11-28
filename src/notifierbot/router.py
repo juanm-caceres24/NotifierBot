@@ -62,7 +62,10 @@ def evaluate_filter(rule: FilterRuleConfig, raw: dict[str, Any]) -> bool:
         if isinstance(candidate, list):
             return any(_strict_equals(elem, expected) for elem in candidate)
         if isinstance(candidate, dict):
-            return expected in candidate
+            try:
+                return expected in candidate
+            except TypeError:
+                return False
         return False
 
     return False

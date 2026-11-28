@@ -35,6 +35,7 @@ VALID_FILTER_OPS = frozenset(
 NUMERIC_FILTER_OPS = frozenset({">", ">=", "<", "<="})
 LIST_FILTER_OPS = frozenset({"in", "not_in"})
 VALID_POLL_METHODS = frozenset({"GET", "POST"})
+VALID_POLL_ORDERS = frozenset({"asc", "desc"})
 VALID_ACK_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 
 DEFAULT_CONFIG_PATH = Path("configs/notifier.json")
@@ -127,6 +128,7 @@ class HttpJsonPollerSourceConfig(SourceConfig):
     max_event_age_sec: int
     event_mapping: EventMappingConfig
     ack: AckConfig
+    order: str = "asc"
 
 
 @dataclass(frozen=True)
@@ -308,6 +310,7 @@ EMBEDDED_HTTP_POLLER_TEMPLATE: dict[str, Any] = {
     "cursor_initial": "",
     "skip_existing_on_first_run": True,
     "max_event_age_sec": 3600,
+    "order": "asc",
     "event_mapping": {
         "items_path": "events",
         "id_path": "id",
@@ -474,10 +477,21 @@ def _require_identifier(val: Any, ctx: str) -> str:
     return text
 
 
-def _require_http_url(val: Any, ctx: str, *, allow_template: bool = False) -> str:
+def _require_http_url(
+    val: Any,
+    ctx: str,
+    *,
+    allow_template: bool = False,
+    allow_full_placeholder: bool = False,
+) -> str:
     text = _require_str(val, ctx, allow_empty=False).strip()
+    if allow_full_placeholder and re.fullmatch(r"\{[^{}]+\}", text):
+        return text
     probe = re.sub(r"\{[^{}]+\}", "placeholder", text) if allow_template else text
-    parsed = urlsplit(probe)
+    try:
+        parsed = urlsplit(probe)
+    except ValueError as exc:
+        raise ConfigError(f"{ctx}: invalid URL syntax: {exc}") from exc
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ConfigError(f"{ctx}: expected valid http:// or https:// URL")
     return text
@@ -705,7 +719,12 @@ def _parse_event_mapping(raw: Any, ctx: str, *, require_id_path: bool) -> EventM
         allow_empty=True,
     )
     if link_url_template:
-        _require_http_url(link_url_template, f"{ctx}.link_url_template", allow_template=True)
+        _require_http_url(
+            link_url_template,
+            f"{ctx}.link_url_template",
+            allow_template=True,
+            allow_full_placeholder=True,
+        )
     color_map = _require_color_map(obj.get("color_map", {}), f"{ctx}.color_map")
     default_color = _require_hex_color(obj.get("default_color", "#3B82F6"), f"{ctx}.default_color")
     raw_fields = _require_list(obj.get("fields", []), f"{ctx}.fields")
@@ -762,14 +781,14 @@ def _parse_ack(raw: Any, ctx: str) -> AckConfig:
     headers = _require_str_dict(obj.get("headers", {}), f"{ctx}.headers")
     auth_token_env = _require_str(
         obj.get("auth_token_env", ""), f"{ctx}.auth_token_env", allow_empty=True
-    )
+    ).strip()
     auth_header = _require_str(
         obj.get("auth_header", ""), f"{ctx}.auth_header", allow_empty=True
-    )
+    ).strip()
     _validate_auth_pair(auth_header, auth_token_env, ctx)
     auth_scheme = _require_str(
         obj.get("auth_scheme", "Bearer"), f"{ctx}.auth_scheme", allow_empty=True
-    )
+    ).strip()
     timeout_sec = _require_float(
         obj.get("timeout_sec", 5.0), f"{ctx}.timeout_sec", strictly_positive=True
     )
@@ -812,6 +831,7 @@ def parse_source_dict(raw: Any, ctx: str = "source") -> SourceConfig:
                 "cursor_initial",
                 "skip_existing_on_first_run",
                 "max_event_age_sec",
+                "order",
                 "event_mapping",
                 "ack",
             },
@@ -827,14 +847,14 @@ def parse_source_dict(raw: Any, ctx: str = "source") -> SourceConfig:
         headers = _require_str_dict(obj.get("headers", {}), f"{ctx}.headers")
         auth_token_env = _require_str(
             obj.get("auth_token_env", ""), f"{ctx}.auth_token_env", allow_empty=True
-        )
+        ).strip()
         auth_header = _require_str(
             obj.get("auth_header", ""), f"{ctx}.auth_header", allow_empty=True
-        )
+        ).strip()
         _validate_auth_pair(auth_header, auth_token_env, ctx)
         auth_scheme = _require_str(
             obj.get("auth_scheme", "Bearer"), f"{ctx}.auth_scheme", allow_empty=True
-        )
+        ).strip()
         poll_interval_sec = _require_float(
             obj.get("poll_interval_sec", 15.0),
             f"{ctx}.poll_interval_sec",
@@ -858,6 +878,11 @@ def parse_source_dict(raw: Any, ctx: str = "source") -> SourceConfig:
         max_age = _require_int(
             obj.get("max_event_age_sec", 0), f"{ctx}.max_event_age_sec", min_value=0
         )
+        order = _require_str(obj.get("order", "asc"), f"{ctx}.order").strip().lower()
+        if order not in VALID_POLL_ORDERS:
+            raise ConfigError(
+                f"{ctx}.order: invalid order '{order}', expected one of {sorted(VALID_POLL_ORDERS)}"
+            )
         if "event_mapping" not in obj:
             raise ConfigError(f"{ctx}: missing required section 'event_mapping'")
         mapping = _parse_event_mapping(
@@ -883,6 +908,7 @@ def parse_source_dict(raw: Any, ctx: str = "source") -> SourceConfig:
             max_event_age_sec=max_age,
             event_mapping=mapping,
             ack=ack,
+            order=order,
         )
 
     if src_type == "http_webhook_receiver":
@@ -902,14 +928,14 @@ def parse_source_dict(raw: Any, ctx: str = "source") -> SourceConfig:
         )
         auth_token_env = _require_str(
             obj.get("auth_token_env", ""), f"{ctx}.auth_token_env", allow_empty=True
-        )
+        ).strip()
         auth_header = _require_str(
             obj.get("auth_header", ""), f"{ctx}.auth_header", allow_empty=True
-        )
+        ).strip()
         _validate_auth_pair(auth_header, auth_token_env, ctx)
         auth_scheme = _require_str(
             obj.get("auth_scheme", ""), f"{ctx}.auth_scheme", allow_empty=True
-        )
+        ).strip()
         max_age = _require_int(
             obj.get("max_event_age_sec", 0), f"{ctx}.max_event_age_sec", min_value=0
         )
@@ -1432,7 +1458,10 @@ def init_config_workspace(
         for sub in ("channels", "sources"):
             sub_dir = tdir / sub
             if sub_dir.is_dir():
-                for template_file in sorted(sub_dir.glob("example_*.json")):
+                discovered = sorted(
+                    set(sub_dir.glob("example_*.json")) | set(sub_dir.glob("*_example.json"))
+                )
+                for template_file in discovered:
                     rel = f"{sub}/{template_file.name}"
                     if all(spec[0] != rel for spec in example_specs):
                         example_specs.append((rel, None))

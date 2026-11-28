@@ -27,7 +27,10 @@ def utc_now_ms_and_iso(now_ms: int | None = None) -> tuple[int, str]:
         epoch_ms = int(dt.timestamp() * 1000)
     else:
         epoch_ms = int(now_ms)
-        dt = datetime.fromtimestamp(epoch_ms / 1000.0, tz=timezone.utc)
+        try:
+            dt = datetime.fromtimestamp(epoch_ms / 1000.0, tz=timezone.utc)
+        except (ValueError, OverflowError, OSError) as exc:
+            raise MappingError(f"Timestamp out of supported range: {epoch_ms}") from exc
     iso = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     return epoch_ms, iso
 
@@ -207,14 +210,20 @@ def format_value(value: Any, fmt: str = "raw") -> str | None:
                 if num is None:
                     return None
                 unit = "ms" if abs(num) >= 1e11 else "s"
-                _, iso = parse_timestamp(num, unit)
-                return iso
+                try:
+                    _, iso = parse_timestamp(num, unit)
+                    return iso
+                except MappingError:
+                    return None
         num = _to_finite_float(value)
         if num is None:
             return None
         unit = "ms" if abs(num) >= 1e11 else "s"
-        _, iso = parse_timestamp(num, unit)
-        return iso
+        try:
+            _, iso = parse_timestamp(num, unit)
+            return iso
+        except MappingError:
+            return None
 
     raise MappingError(f"Unsupported field format: {fmt!r}")
 
@@ -351,8 +360,11 @@ def map_raw_item_to_event(
     link_url = ""
     if mapping.link_url_template:
         candidate_url = render_template(mapping.link_url_template, item, builtins).strip()
-        parsed = urlsplit(candidate_url)
-        if parsed.scheme in ("http", "https") and parsed.netloc:
+        try:
+            parsed = urlsplit(candidate_url)
+        except ValueError:
+            parsed = None
+        if parsed is not None and parsed.scheme in ("http", "https") and parsed.netloc:
             link_url = candidate_url
 
     color_hex = mapping.color_map.get(tag, mapping.default_color)

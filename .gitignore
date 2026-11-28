@@ -1,10 +1,11 @@
 # Local user configurations, runtime state, logs, and secrets
-# Leading slash keeps templates/configs/ tracked in Git while ignoring root configs/
+# Leading slashes keep templates/configs/ and nested test fixtures tracked in Git
 /configs/
-data/
-logs/
+/data/
+/logs/
 .env
 .env.*
+!.env.example
 
 # Python build & cache artifacts
 __pycache__/

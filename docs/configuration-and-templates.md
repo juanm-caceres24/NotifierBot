@@ -26,7 +26,22 @@ Running `./scripts/run.sh` on a fresh clone with no `/configs/` automatically cr
 
 # Reset existing files back to clean template defaults
 ./scripts/init_config.sh --force
+
+# Custom target config path / quiet mode
+./scripts/init_config.sh --config configs/custom.json --quiet
 ```
+
+### Runtime CLI Flags (`./scripts/run.sh [config]`)
+| Argument / Flag | Default | Purpose |
+| :--- | :--- | :--- |
+| `[config]` | `configs/notifier.json` | Optional positional path to root JSON config (auto-bootstraps minimal file only for `configs/notifier.json`) |
+| `--dry-run` | `false` | Format and route events without sending outbound network requests or mutating `data/state.json` |
+| `--test-send` | `false` | Send one diagnostic test notification directly to every enabled channel and exit (`1` if any channel fails) |
+| `--once` | `false` | Poll all enabled pull sources once and exit cleanly (does not start the embedded `WebhookServer`) |
+| `--max-cycles <N>` | `None` | Stop cleanly after completing `N` (`>= 1`) poll cycles |
+| `--quiet` | `false` | Suppress `INFO` logs (`WARNING` and `ERROR` only) |
+| `--log-level <LEVEL>` | Config value | Override `runtime.log_level` (`DEBUG\|INFO\|WARNING\|ERROR\|CRITICAL`) |
+| `--version` | — | Print `NotifierBot <version>` and exit |
 
 ---
 
@@ -64,7 +79,9 @@ Template: `templates/configs/notifier.json`
 Supported filter operators (`filters[].op`):
 - Equality: `"=="`, `"!="` (strict type safety: `true != 1`)
 - Numeric comparisons: `">"`, `">="`, `"<"`, `"<="` (rejects booleans; requires finite numbers)
-- Membership / substring: `"in"`, `"not_in"` (requires list `value`), `"contains"` (substring on string, element in list, or key in object)
+- Membership / substring: `"in"`, `"not_in"` (requires list `value`), `"contains"` (substring on string, element in list, or hashable key in object)
+
+> **Fail-closed & unmatched semantics:** If a filter `path` is missing from `event.raw`, the filter evaluates to `false` (including for `!=` and `not_in`). Events matching zero enabled channels are marked in `StateStore` to avoid re-polling and do **not** trigger source `ack` callbacks.
 
 ---
 
@@ -88,7 +105,7 @@ Supported filter operators (`filters[].op`):
 | `timeout_sec` | `float` | `10.0` (`> 0`) | HTTP timeout per attempt |
 | `max_retries` | `int` | `3` (`>= 0`) | Retries on `429`, `5xx`, or transient network errors |
 | `retry_backoff_sec` | `float` | `1.0` (`> 0`) | Base exponential backoff delay for `5xx`/network retries |
-| `rate_limit_max_wait_sec` | `float` | `30.0` (`> 0`) | Upper cap for waiting on Discord `429` `retry_after` |
+| `rate_limit_max_wait_sec` | `float` | `30.0` (`> 0`) | Upper cap for both Discord `429` `retry_after` waits and `5xx`/network exponential backoff |
 | `footer_template` | `str` | `"{source_id} \| {group_key} \| #{event_id}"` | Embed footer template |
 
 ---
@@ -107,7 +124,7 @@ Supported filter operators (`filters[].op`):
 | `timestamp_unit` | `str` | `"iso"` (`"ms" \| "s" \| "iso"`) | Timestamp parsing unit |
 | `title_template` | `str` | Required | Title template using `{dot.path}` placeholders |
 | `summary_template` | `str` | `""` | Description/summary template |
-| `link_url_template` | `str` | `""` | Optional `http(s)://` embed title link template |
+| `link_url_template` | `str` | `""` | Optional `http(s)://` embed title link template (also accepts a single full placeholder such as `"{url}"`) |
 | `color_map` / `default_color` | `dict` / `str` | `{}` / `"#3B82F6"` | Tag -> `#RRGGBB` hex color mapping |
 | `fields` | `list[dict]` | `[]` | Ordered list of `{"name", "path", "format", "inline"}` (null/missing omitted cleanly) |
 
@@ -129,17 +146,20 @@ Supported filter operators (`filters[].op`):
 
 ### `http_json_poller` Keys
 - `id`, `type` (`"http_json_poller"`), `enabled`
-- `url`, `method` (`"GET" | "POST"`), `query_params`, `headers`
-- `auth_token_env`, `auth_header`, `auth_scheme` (both `auth_token_env` and `auth_header` must be set together or both empty)
+- `url`, `method` (`"GET" | "POST"`, empty body sent on `POST`), `query_params`, `headers`
+- `auth_token_env`, `auth_header`, `auth_scheme` (default `"Bearer"`; `auth_token_env` and `auth_header` must be both set or both empty; sources read tokens strictly from environment variables)
 - `poll_interval_sec` (`> 0`), `timeout_sec` (`> 0`)
 - `cursor_param`, `cursor_initial`
 - `skip_existing_on_first_run` (`bool`, default `true`), `max_event_age_sec` (`int >= 0`, `0` disables)
-- `event_mapping`
+- `order`: `"asc"` (default, oldest-first) or `"desc"` (newest-first responses are reversed chronologically before cursor/dedup processing)
+- `event_mapping` (template placeholders resolve against `event.raw` first, then built-ins `source_id`, `event_id`, `group_key`, `tag`, `timestamp_utc`)
 - `ack`: `{"enabled", "method", "url_template", "headers", "auth_token_env", "auth_header", "auth_scheme", "timeout_sec"}`
+  - Allowed `method`: `"GET" | "POST" | "PUT" | "PATCH" | "DELETE"` (default `"POST"`, empty body on `POST|PUT|PATCH`), `auth_scheme` default `"Bearer"`.
+  - Built-in placeholders for `ack.url_template`: `{id}`, `{event_id}`, `{source_id}`, `{group_key}`, `{tag}` (`event.raw` keys take precedence over built-ins).
 
 ### `http_webhook_receiver` Keys
 - `id`, `type` (`"http_webhook_receiver"`), `enabled`
-- `auth_token_env`, `auth_header`, `auth_scheme`
+- `auth_token_env`, `auth_header`, `auth_scheme` (default `""` for raw secret headers like `X-Hook-Token`)
 - `max_event_age_sec` (`int >= 0`)
 - `event_mapping`
 
@@ -185,6 +205,7 @@ This setup uses **100% generic JSON** (`templates/configs/sources/example_tradin
 2. Create one channel config per Discord channel (referencing environment variables):
    - `configs/channels/discord_btc_15m.json`: `"id": "discord_btc_15m"`, `"webhook_url_env": "DISCORD_WEBHOOK_BTC_15M"`
    - `configs/channels/discord_btc_1h.json`: `"id": "discord_btc_1h"`, `"webhook_url_env": "DISCORD_WEBHOOK_BTC_1H"`
+   - `configs/channels/discord_server_ops.json`: `"id": "discord_server_ops"`, `"webhook_url_env": "DISCORD_WEBHOOK_SERVER_OPS"`
 
 3. Wire sources, channels, and per-timeframe routes in `configs/notifier.json`:
    ```json
@@ -297,12 +318,17 @@ ps -p "$(cat logs/notifierbot.pid)" -o pid,etime,cmd
 tail -f logs/notifierbot.log
 ```
 
-### Graceful Stop (`SIGTERM` flushes `data/state.json`)
+### Graceful Stop (`SIGTERM` flushes `data/state.json`, works across SSH sessions)
 ```bash
 if [ -f logs/notifierbot.pid ]; then
   PID="$(cat logs/notifierbot.pid)"
-  kill -TERM "${PID}"
-  wait "${PID}" 2>/dev/null || true
+  if kill -0 "${PID}" 2>/dev/null; then
+    kill -TERM "${PID}"
+    for _ in $(seq 1 30); do
+      kill -0 "${PID}" 2>/dev/null || break
+      sleep 0.2
+    done
+  fi
   rm -f logs/notifierbot.pid
   echo "NotifierBot stopped cleanly."
 fi

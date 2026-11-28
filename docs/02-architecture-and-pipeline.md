@@ -27,19 +27,19 @@ The entire `src/notifierbot/` package uses **Python 3.11+ standard library only*
 Every source inherits from `BaseSource` and registers into `SOURCE_REGISTRY`:
 
 ### `http_json_poller`
-- Polls any HTTP/HTTPS JSON endpoint (`GET` or `POST`) on `poll_interval_sec`.
-- Supports static `query_params`, optional incremental `cursor_param`, static `headers`, and environment-backed auth (`auth_header` + `auth_token_env` + `auth_scheme`).
+- Polls any HTTP/HTTPS JSON endpoint (`GET` or `POST`, empty body on `POST`) on `poll_interval_sec`.
+- Supports static `query_params`, optional incremental `cursor_param`, item ordering (`"order": "asc" | "desc"`, reversing `"desc"` responses into chronological oldest-first order before prefix-safe cursor processing), static `headers`, and environment-backed auth (`auth_header` + `auth_token_env` + `auth_scheme`, default `"Bearer"`).
 - Extracts items via `event_mapping.items_path` (list or single object) and maps nested dot-paths (including embedded JSON-encoded strings) into `NormalizedEvent`.
 - **Anti-flood protection:**
   - `skip_existing_on_first_run` (default `true`): on the very first poll for a source (before `initialized: true` is persisted in `data/state.json`), records existing event IDs and advances the cursor without sending notifications or calling `ack`. Even if the first poll returns 0 events, `initialized` is marked `true` so the first real subsequent event is delivered immediately.
   - `max_event_age_sec`: drops stale events older than the configured threshold while recording their IDs so they are not re-evaluated.
-- **Optional generic HTTP `ack`:** executes `ack.method` against rendered `ack.url_template` strictly after 100% of matching enabled channels confirm delivery.
+- **Optional generic HTTP `ack`:** executes `ack.method` (`GET|POST|PUT|PATCH|DELETE`, empty body on `POST|PUT|PATCH`) against rendered `ack.url_template` strictly after 100% of matching enabled channels confirm delivery. Unmatched events (0 matching enabled channels) are recorded in `StateStore` and do **not** trigger `ack`.
 
 ### `http_webhook_receiver`
-- Push-based source served by the embedded `WebhookServer` (`ThreadingHTTPServer`) when `server.enabled` is `true`.
+- Push-based source served by the embedded `WebhookServer` (`ThreadingHTTPServer` with a 10s socket read timeout per connection) when `server.enabled` is `true` (not started when running `--once`).
 - Exposes:
   - `GET /health` -> `200 OK` JSON with version and active webhook source IDs.
-  - `POST /hooks/{source_id}` -> validates optional secret header with constant-time `hmac.compare_digest`, enforces `server.max_body_bytes` (`413` on overflow), maps single-object or array JSON payloads using the exact same `event_mapping` (auto-generating an event ID if `id_path` is omitted/absent), routes and delivers immediately, and returns JSON delivery counts (`200` on success, `502` on delivery failure).
+  - `POST /hooks/{source_id}` -> validates optional secret header (`auth_scheme` defaults to `""`) with constant-time `hmac.compare_digest`, enforces `server.max_body_bytes` (`413` on overflow), maps single-object or array JSON payloads using the exact same `event_mapping` (auto-generating an event ID if `id_path` is omitted/absent), routes and delivers immediately without holding global state locks during network I/O, and returns JSON delivery counts (`200` on success, `502` on delivery failure, sanitized `500` on unexpected errors).
 
 ### `synthetic`
 - Deterministic offline generator seeded by `seed`, advancing smoothly across restarts via `StateStore`. Used by `--with-demo`, formatting experiments, and offline testing.
@@ -73,7 +73,7 @@ Every source inherits from `BaseSource` and registers into `SOURCE_REGISTRY`:
 ### `discord_webhook`
 - Builds structured Discord Embeds (`title`, `description`, `color`, `url`, `fields`, `footer`, `timestamp`) and optional `content` for role/user mentions.
 - Strictly enforces Discord API limits: `content <= 2000`, `title <= 256`, `description <= 4096`, `field.name <= 256`, `field.value <= 1024`, max `25` fields, `footer <= 2048`, and combined embed text `<= 6000` characters.
-- Handles `200`/`204` success, `429 Too Many Requests` (respecting JSON `retry_after` or `Retry-After` header clamped by `rate_limit_max_wait_sec`), and bounded exponential backoff on `5xx` and transient network errors.
+- Handles `200`/`204` success, `429 Too Many Requests` (respecting JSON `retry_after` or `Retry-After` header clamped by `rate_limit_max_wait_sec`), and bounded exponential backoff (`min(retry_backoff_sec * 2^(attempt-1), rate_limit_max_wait_sec)`) on `5xx` and transient network errors, waking immediately if `SIGINT`/`SIGTERM` is received.
 - Masks webhook URL tokens (`/webhooks/<id>/**REDACTED**`) and secrets in all logs and error strings (`src/notifierbot/security.py`).
 
 ### `console`
