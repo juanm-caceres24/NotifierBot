@@ -1,0 +1,17 @@
+{
+  "id": "demo_synthetic",
+  "type": "synthetic",
+  "enabled": true,
+  "poll_interval_sec": 5.0,
+  "events_per_poll": 1,
+  "seed": 42,
+  "groups": ["service_alpha", "service_beta"],
+  "tags": ["INFO", "OK", "WARNING", "ERROR"],
+  "color_map": {
+    "INFO": "#3B82F6",
+    "OK": "#22C55E",
+    "WARNING": "#F59E0B",
+    "ERROR": "#EF4444"
+  },
+  "default_color": "#3B82F6"
+}

@@ -1,0 +1,14 @@
+{
+  "id": "discord_general",
+  "type": "discord_webhook",
+  "enabled": true,
+  "webhook_url_env": "NOTIFIER_DISCORD_WEBHOOK_URL",
+  "webhook_url": "",
+  "username": "NotifierBot",
+  "avatar_url": "",
+  "timeout_sec": 10.0,
+  "max_retries": 3,
+  "retry_backoff_sec": 1.0,
+  "rate_limit_max_wait_sec": 30.0,
+  "footer_template": "{source_id} | {group_key} | #{event_id}"
+}
