@@ -77,6 +77,7 @@ class StateStore:
         self._max_sent_ids = max_sent_ids_per_source
         self._lock = threading.RLock()
         self._sources: dict[str, SourceState] = {}
+        self._dirty = False
         self._load()
 
     @property
@@ -154,6 +155,7 @@ class StateStore:
             if last_cursor:
                 state.last_cursor = advance_cursor(state.last_cursor, last_cursor)
             _, state.updated_at_utc = utc_now_ms_and_iso()
+            self._dirty = True
 
     def record_sent(
         self,
@@ -171,6 +173,7 @@ class StateStore:
             if cursor:
                 state.last_cursor = advance_cursor(state.last_cursor, cursor)
             _, state.updated_at_utc = utc_now_ms_and_iso()
+            self._dirty = True
 
     def record_cursor(self, source_id: str, cursor: str, *, mark_init: bool = True) -> None:
         with self._lock:
@@ -180,6 +183,12 @@ class StateStore:
             if cursor:
                 state.last_cursor = advance_cursor(state.last_cursor, cursor)
             _, state.updated_at_utc = utc_now_ms_and_iso()
+            self._dirty = True
+
+    @property
+    def is_dirty(self) -> bool:
+        with self._lock:
+            return self._dirty
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -191,9 +200,11 @@ class StateStore:
                 },
             }
 
-    def save(self) -> None:
+    def save(self, *, force: bool = False) -> None:
         """Atomically persist state JSON to disk via temp file + fsync + os.replace."""
         with self._lock:
+            if not force and not self._dirty:
+                return
             payload = json.dumps(self.snapshot(), indent=2, ensure_ascii=False) + "\n"
             self._path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path: Path | None = None
@@ -212,6 +223,7 @@ class StateStore:
                     os.fsync(handle.fileno())
                 os.replace(tmp_path, self._path)
                 tmp_path = None
+                self._dirty = False
             finally:
                 if tmp_path is not None and tmp_path.exists():
                     try:
