@@ -1,0 +1,34 @@
+{
+  "id": "server_hooks",
+  "type": "http_webhook_receiver",
+  "enabled": true,
+  "auth_token_env": "",
+  "auth_header": "",
+  "auth_scheme": "",
+  "max_event_age_sec": 0,
+  "event_mapping": {
+    "items_path": "",
+    "id_path": "id",
+    "group_path": "service",
+    "default_group": "server",
+    "tag_path": "level",
+    "default_tag": "INFO",
+    "timestamp_path": "timestamp",
+    "timestamp_unit": "iso",
+    "title_template": "[{level}] {service} — {title}",
+    "summary_template": "{message}",
+    "link_url_template": "",
+    "color_map": {
+      "OK": "#22C55E",
+      "INFO": "#3B82F6",
+      "WARNING": "#F59E0B",
+      "ERROR": "#EF4444"
+    },
+    "default_color": "#3B82F6",
+    "fields": [
+      { "name": "Host", "path": "host", "format": "raw", "inline": true },
+      { "name": "Exit Code", "path": "exit_code", "format": "int", "inline": true },
+      { "name": "Duration (s)", "path": "duration_sec", "format": "float2", "inline": true }
+    ]
+  }
+}

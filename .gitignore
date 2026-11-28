@@ -1,0 +1,30 @@
+# Local user configurations, runtime state, logs, and secrets
+# Leading slash keeps templates/configs/ tracked in Git while ignoring root configs/
+/configs/
+data/
+logs/
+.env
+.env.*
+
+# Python build & cache artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo

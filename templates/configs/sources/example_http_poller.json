@@ -1,0 +1,57 @@
+{
+  "id": "example_api_events",
+  "type": "http_json_poller",
+  "enabled": true,
+  "url": "http://127.0.0.1:9000/api/events",
+  "method": "GET",
+  "query_params": {
+    "status": "open",
+    "limit": 50
+  },
+  "headers": {},
+  "auth_token_env": "",
+  "auth_header": "",
+  "auth_scheme": "Bearer",
+  "poll_interval_sec": 15.0,
+  "timeout_sec": 10.0,
+  "cursor_param": "since_id",
+  "cursor_initial": "",
+  "skip_existing_on_first_run": true,
+  "max_event_age_sec": 3600,
+  "event_mapping": {
+    "items_path": "events",
+    "id_path": "id",
+    "group_path": "service",
+    "default_group": "default",
+    "tag_path": "severity",
+    "default_tag": "INFO",
+    "timestamp_path": "created_at",
+    "timestamp_unit": "iso",
+    "title_template": "[{severity}] {service} — {title}",
+    "summary_template": "{message}",
+    "link_url_template": "",
+    "color_map": {
+      "OK": "#22C55E",
+      "INFO": "#3B82F6",
+      "WARNING": "#F59E0B",
+      "ERROR": "#EF4444",
+      "CRITICAL": "#DC2626"
+    },
+    "default_color": "#3B82F6",
+    "fields": [
+      { "name": "Host", "path": "host", "format": "raw", "inline": true },
+      { "name": "Latency (ms)", "path": "metrics.latency_ms", "format": "float2", "inline": true },
+      { "name": "Error Rate", "path": "metrics.error_rate", "format": "percent", "inline": true }
+    ]
+  },
+  "ack": {
+    "enabled": false,
+    "method": "POST",
+    "url_template": "http://127.0.0.1:9000/api/events/{id}/ack",
+    "headers": {},
+    "auth_token_env": "",
+    "auth_header": "",
+    "auth_scheme": "Bearer",
+    "timeout_sec": 5.0
+  }
+}

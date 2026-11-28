@@ -1,0 +1,7 @@
+{
+  "id": "console",
+  "type": "console",
+  "enabled": true,
+  "show_fields": true,
+  "include_raw": false
+}
